@@ -53,8 +53,21 @@ function affectedScreenings(report: Report, partner: string, delivery: string) {
         .map(item => item.reference));
       const selected = screening.selected !== attempt.choice ? [] : (attempt.holders ?? [])
         .flatMap(row => row.selected && matches(row.selected.origin) ? [row.selected.reference] : []);
-      if (holds.length || reviewed.length || selected.length) {
-        usages.push({ choice: attempt.choice, state: attempt.code, holds, reviewed, selected });
+      const disputed = (attempt.disputes ?? []).flatMap(block =>
+        block.originals.filter(item => matches(item.origin)).map(item => ({
+          reference: item.reference, state: block.state, winnerSha: block.winnerSha, dispute: block.key,
+        })));
+      const rulings = (attempt.disputes ?? []).flatMap(block =>
+        block.rulings.filter(record => matches(record.origin)).map(record => ({
+          authority: record.authority, key: record.key, version: record.version,
+          kind: record.kind, status: record.status, dispute: block.key,
+        })));
+      if (holds.length || reviewed.length || selected.length || disputed.length || rulings.length) {
+        usages.push({
+          choice: attempt.choice, state: attempt.code, holds, reviewed, selected,
+          ...(disputed.length ? { disputed } : {}),
+          ...(rulings.length ? { rulings } : {}),
+        });
       }
     }
     if (usages.length) results.push({ request: screening.id, outcome: screening.outcome, usages });
@@ -66,6 +79,10 @@ export async function inspectIntake(path: string, partner: string, delivery: str
   const { checksum, report } = await readSeal(path);
   const { receipts, findings } = findReceipt(report, partner, delivery);
   if (!receipts.length && !findings.length) throw new Error("receipt absent from report");
+  const dispute = report.disputes.find(row => row.key === partner + "/" + delivery) ?? null;
+  const rulings = report.rulings
+    .filter(row => row.authority === partner && row.origin.delivery === delivery)
+    .sort((a, b) => a.received - b.received || order(a.origin.file, b.origin.file) || a.origin.start - b.origin.start);
   return {
     checksum,
     partner,
@@ -73,6 +90,8 @@ export async function inspectIntake(path: string, partner: string, delivery: str
     cutoff: report.cutoff,
     receipts,
     findings,
+    dispute,
+    rulings,
     filings: listFilings(report, partner, delivery),
     screenings: affectedScreenings(report, partner, delivery),
   };

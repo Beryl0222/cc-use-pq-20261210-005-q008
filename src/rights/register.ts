@@ -2,6 +2,7 @@ import type { Delivery, Origin, Source } from "../exchange/delivery.js";
 import { distinct,order } from "./check.js";
 import { findEdition,type Policy } from "./catalogue.js";
 import { filing,reference,scope,type Filing,type Grant,type Hold } from "./filings.js";
+import { isRulingControlRow, resolveDisputes } from "./disputes.js";
 
 interface Reported {
   file:string; partner:string|null; delivery:string|null; received:number|null;
@@ -60,6 +61,7 @@ function qualified(policy:Policy,deliveries:Delivery[]) {
   const rows:Filing[]=[];
   const areas=new Set(policy.rooms.map(room=>room.district));
   for (const delivery of deliveries) for (const row of delivery.entries) {
+    if (isRulingControlRow(row.cells)) continue;
     const minute=delivery.header!.received;
     let value:Filing|null=null;
     try {
@@ -106,7 +108,12 @@ function contests(entries:Filing[]) {
 
 export function replay(policy:Policy,files:Source[],cutoff:number) {
   const received=receive(policy,files,cutoff);
-  const {rows,decisions}=qualified(policy,received.valid);
+  const disputes=resolveDisputes(policy,files,cutoff);
+  // A ruling only ever selects the exact sealed fingerprint it cites; the
+  // winning delivery joins the ordinary revision pipeline.  Open or
+  // contradictory disputes contribute no filings at all.
+  const admissible=[...received.valid,...disputes.winners.values()];
+  const {rows,decisions}=qualified(policy,admissible);
   const races=contests(rows);
   const state=new Map<string,Position>();
   for (const row of rows) {
@@ -131,7 +138,8 @@ export function replay(policy:Policy,files:Source[],cutoff:number) {
   const current=[...state.values()].flatMap(row=>row.live?[row.live]:[]);
   return {sources:received.all,loose:received.loose,decisions,
     grants:current.filter((row):row is Grant=>row.kind==="grant"),
-    holds:current.filter((row):row is Hold=>row.kind==="hold")};
+    holds:current.filter((row):row is Hold=>row.kind==="hold"),
+    disputes:disputes.views, rulings:disputes.rulings};
 }
 
 export type Registry=ReturnType<typeof replay>;

@@ -24,12 +24,23 @@ function originIdentity(value: unknown): Origin {
 
 function decisionOrigins(decision: Decision) {
   const found = new Map<string, Origin>();
+  const disputeBlocks = [
+    ...(decision.disputes ?? []),
+    ...decision.attempts.flatMap(attempt => attempt.disputes ?? []),
+  ];
   for (const attempt of decision.attempts) {
     const cited = [
       ...(attempt.holds ?? []).map(row => row.origin),
       ...(attempt.holders ?? []).flatMap(row => row.candidates.map(item => item.origin)),
     ];
     for (const value of cited) {
+      const origin = originIdentity(value);
+      const key = [origin.file, origin.start, origin.end, origin.sha].join("/");
+      found.set(key, origin);
+    }
+  }
+  for (const block of disputeBlocks) {
+    for (const value of [...block.originals.map(item => item.origin), ...block.rulings.map(item => item.origin)]) {
       const origin = originIdentity(value);
       const key = [origin.file, origin.start, origin.end, origin.sha].join("/");
       found.set(key, origin);

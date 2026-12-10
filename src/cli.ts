@@ -3,6 +3,7 @@ import { id, integer } from "./rights/check.js";
 import { compute, issue, verify, type DeskInputs } from "./reports/archive.js";
 import { compare } from "./reports/changes.js";
 import { inspectIntake } from "./reports/intake.js";
+import { inspectDisputes } from "./reports/disputes.js";
 import { evidence } from "./reports/evidence.js";
 
 const usage = [
@@ -11,6 +12,7 @@ const usage = [
   "desk verify --policy FILE --programme FILE --manifest FILE --report FILE [--width BYTES]",
   "desk evidence --report FILE --manifest FILE --request ID",
   "desk intake --report FILE --partner ID --delivery ID",
+  "desk disputes --report FILE",
   "desk compare --before FILE --after FILE",
 ].join("\n");
 
@@ -22,6 +24,10 @@ const commands: Record<string, readonly string[]> = {
   evidence: ["report", "manifest", "request"],
   compare: ["before", "after"],
   intake: ["report", "partner", "delivery"],
+  disputes: ["report"],
+  dispute: ["report"],
+  rulings: ["report"],
+  ruling: ["report"],
 };
 
 function options(command: string, args: string[]) {
@@ -60,6 +66,9 @@ async function main(args: string[]): Promise<unknown> {
   if (command === "compare") return compare(requireValue(values, "before"), requireValue(values, "after"));
   if (command === "intake") {
     return inspectIntake(requireValue(values, "report"), id(values.partner, "partner"), id(values.delivery, "delivery"));
+  }
+  if (command === "disputes" || command === "dispute" || command === "rulings" || command === "ruling") {
+    return inspectDisputes(requireValue(values, "report"));
   }
   if (command === "evidence") {
     return evidence(requireValue(values, "report"), requireValue(values, "manifest"), id(values.request, "request id"));
