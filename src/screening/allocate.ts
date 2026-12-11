@@ -1,7 +1,7 @@
 import { intersects, type Interval, type Policy } from "../rights/catalogue.js";
 import { order } from "../rights/check.js";
 import type { Registry } from "../rights/register.js";
-import { LicenceDesk, type HolderResult, type HoldEvidence } from "./licences.js";
+import { LicenceDesk, type DisputeEvidence, type HolderResult, type HoldEvidence } from "./licences.js";
 import { requestOrder, resolveSlot, type Booking, type Option, type Programme, type Request } from "./requests.js";
 
 interface Occupancy extends Interval {
@@ -17,6 +17,7 @@ export interface Attempt {
   code: string;
   holds?: HoldEvidence[];
   holders?: HolderResult[];
+  disputes?: DisputeEvidence[];
   conflicts?: Occupancy[];
 }
 
@@ -57,10 +58,12 @@ function inspect(policy: Policy, occupied: Occupied, desk: LicenceDesk, request:
   if (!result.ok) return { ...base, code: result.code };
   const slot = result.slot;
   const conflicts = occupied.conflicts(slot.room.id, slot);
-  const { holds, holders } = desk.inspect(request, slot);
+  const { holds, holders, disputes } = desk.inspect(request, slot);
+  const missing = holders.filter(row => row.reason !== "covered");
+  const blocked = missing.some(row => disputes.some(item => item.partner === row.holder && item.state !== "confirmed"))
   const code = conflicts.length ? "room_busy" : holds.length ? "held" :
-    holders.some(row => row.reason !== "covered") ? "rights_missing" : "available";
-  return { ...base, end: slot.end, code, conflicts, holds, holders };
+    missing.length ? blocked ? "rights_disputed" : "rights_missing" : "available";
+  return { ...base, end: slot.end, code, conflicts, holds, holders, ...(disputes.length ? { disputes } : {}) };
 }
 
 export function allocate(policy: Policy, programme: Programme, registry: Registry, cutoff: number) {

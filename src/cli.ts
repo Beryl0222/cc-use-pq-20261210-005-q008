@@ -9,7 +9,7 @@ const usage = [
   "desk preview --policy FILE --programme FILE --manifest FILE --cutoff MINUTE [--width BYTES]",
   "desk issue --policy FILE --programme FILE --manifest FILE --cutoff MINUTE --output FILE [--width BYTES]",
   "desk verify --policy FILE --programme FILE --manifest FILE --report FILE [--width BYTES]",
-  "desk evidence --report FILE --manifest FILE --request ID",
+  "desk evidence --report FILE --manifest FILE --request ID [--partner ID --delivery ID]",
   "desk intake --report FILE --partner ID --delivery ID",
   "desk compare --before FILE --after FILE",
 ].join("\n");
@@ -19,7 +19,7 @@ const commands: Record<string, readonly string[]> = {
   preview: [...inputs, "cutoff"],
   issue: [...inputs, "cutoff", "output"],
   verify: [...inputs, "report"],
-  evidence: ["report", "manifest", "request"],
+  evidence: ["report", "manifest", "request", "partner", "delivery"],
   compare: ["before", "after"],
   intake: ["report", "partner", "delivery"],
 };
@@ -62,7 +62,11 @@ async function main(args: string[]): Promise<unknown> {
     return inspectIntake(requireValue(values, "report"), id(values.partner, "partner"), id(values.delivery, "delivery"));
   }
   if (command === "evidence") {
-    return evidence(requireValue(values, "report"), requireValue(values, "manifest"), id(values.request, "request id"));
+    const partner = values.partner === undefined ? null : id(values.partner, "partner");
+    const delivery = values.delivery === undefined ? null : id(values.delivery, "delivery");
+    if ((partner === null) !== (delivery === null)) throw new Error("--partner and --delivery belong together");
+    return evidence(requireValue(values, "report"), requireValue(values, "manifest"),
+      id(values.request, "request id"), partner && delivery ? { partner, delivery } : undefined);
   }
   const input = deskInput(values);
   if (command === "verify") return verify(requireValue(values, "report"), input);

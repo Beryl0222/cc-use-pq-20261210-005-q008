@@ -2,7 +2,7 @@ import type { Origin } from "../exchange/delivery.js";
 import { contains, intersects } from "../rights/catalogue.js";
 import { order } from "../rights/check.js";
 import { reference, type Grant, type Hold } from "../rights/filings.js";
-import type { Registry } from "../rights/register.js";
+import type { Dispute, Registry } from "../rights/register.js";
 import type { Request, Slot } from "./requests.js";
 
 export interface GrantEvidence {
@@ -18,6 +18,14 @@ export interface HoldEvidence {
   reference: string;
   version: number;
   origin: Origin;
+}
+
+export interface DisputeEvidence {
+  partner: string;
+  delivery: string;
+  state: Dispute["state"];
+  confirmed: string | null;
+  ruling: { reference: string; action: "confirm" | "revoke"; origin: Origin } | null;
 }
 
 export interface HolderResult {
@@ -50,11 +58,13 @@ function grantOrder(a: Grant, b: Grant) {
 export class LicenceDesk {
   private readonly grants: Map<string, Grant[]>;
   private readonly holds: Map<string, Hold[]>;
+  private readonly disputes: Dispute[];
   private readonly usages = new Map<string, number>();
 
   constructor(registry: Registry) {
     this.grants = group(registry.grants);
     this.holds = group(registry.holds);
+    this.disputes = registry.disputes;
   }
 
   private evidence(row: Grant): GrantEvidence {
@@ -82,6 +92,16 @@ export class LicenceDesk {
       ...(selected ? { selected } : {}) };
   }
 
+  private disputed(location: string, holder: string, track: string): DisputeEvidence[] {
+    return this.disputes.filter(row => row.partner === holder &&
+      row.candidates.some(item => item.locations.includes(location) && item.tracks.includes(track)))
+      .map(row => {
+        const last = row.rulings.at(-1);
+        return { partner: row.partner, delivery: row.delivery, state: row.state, confirmed: row.confirmed,
+          ruling: last ? { reference: "ruling/" + last.key, action: last.action, origin: last.origin } : null };
+      });
+  }
+
   inspect(request: Request, slot: Slot) {
     const location = key(request.film, request.edition, slot.room.district, request.use);
     const available = this.grants.get(location) ?? [];
@@ -89,7 +109,9 @@ export class LicenceDesk {
       .map(row => ({ reference: reference(row), version: row.version, origin: row.origin }))
       .sort((a, b) => order(a.reference, b.reference));
     const holders = slot.film.holders.map(holder => this.holder(available, holder, slot, request));
-    return { holds, holders };
+    const disputes = [...new Set(slot.film.holders)].sort(order)
+      .flatMap(holder => this.disputed(location, holder, request.track));
+    return { holds, holders, disputes };
   }
 
   commit(holders: HolderResult[]) {

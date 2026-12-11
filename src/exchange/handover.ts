@@ -27,7 +27,7 @@ export interface Reconciliation {
     received: number | null;
     start?: number;
     end?: number;
-    state: "consistent" | "unlisted" | "missing" | "changed" | "incomplete" | "anonymous" | "duplicate";
+    state: "consistent" | "unlisted" | "missing" | "changed" | "incomplete" | "anonymous" | "duplicate" | "disputed";
   }[];
 }
 
@@ -69,10 +69,14 @@ export function reconcile(source: Source, handover: Handover | undefined, cutoff
   const attached = !!handover && handover.issuedAt <= cutoff;
   const declarations = new Map(attached ? handover.receipts.map(row => [receiptKey(row), row]) : []);
   const observedKeys = new Map<string, number>();
+  const observedShas = new Map<string, Set<string>>();
   for (const delivery of observed) {
     if (!delivery.header) continue;
     const key = receiptKey({ partner: delivery.header.partner, delivery: delivery.header.id });
     observedKeys.set(key, (observedKeys.get(key) ?? 0) + 1);
+    const shas = observedShas.get(key) ?? new Set<string>();
+    shas.add(delivery.sha);
+    observedShas.set(key, shas);
   }
   const findings: Reconciliation["findings"] = [];
   for (const delivery of observed) {
@@ -84,6 +88,7 @@ export function reconcile(source: Source, handover: Handover | undefined, cutoff
     let state: Reconciliation["findings"][number]["state"];
     if (!head) state = "anonymous";
     else if (!delivery.valid) state = "incomplete";
+    else if ((observedShas.get(key)?.size ?? 0) > 1) state = "disputed";
     else if ((observedKeys.get(key) ?? 0) > 1) state = "duplicate";
     else if (!prior) state = "unlisted";
     else if (head.received !== prior.received || delivery.sha !== prior.digest ||

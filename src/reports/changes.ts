@@ -1,7 +1,7 @@
 import { order } from "../rights/check.js";
 import type { Decision } from "../screening/allocate.js";
 import { intakeChanges } from "./intake.js";
-import { fingerprint, readSeal } from "./archive.js";
+import { fingerprint, readSeal, type Report } from "./archive.js";
 
 function location(value: Decision | undefined) {
   const chosen = value?.attempts.find(row => row.choice === value.selected);
@@ -15,6 +15,21 @@ function disambig(before: Decision, after: Decision) {
   }
   if (fingerprint(location(before)) !== fingerprint(location(after))) return "slot";
   return "evidence";
+}
+
+function disputeChanges(before: Report, after: Report) {
+  const key = (row: Report["disputes"][number]) => row.partner + "/" + row.delivery;
+  const oldRows = new Map(before.disputes.map(row => [key(row), row]));
+  const newRows = new Map(after.disputes.map(row => [key(row), row]));
+  const keys = [...new Set([...oldRows.keys(), ...newRows.keys()])].sort(order);
+  return keys.flatMap(name => {
+    const a = oldRows.get(name);
+    const b = newRows.get(name);
+    if (fingerprint(a ?? null) === fingerprint(b ?? null)) return [];
+    const summary = (row: Report["disputes"][number] | undefined) => row
+      ? { state: row.state, confirmed: row.confirmed } : null;
+    return [{ receipt: name, before: summary(a), after: summary(b) }];
+  });
 }
 
 export async function compare(beforePath: string, afterPath: string) {
@@ -52,6 +67,7 @@ export async function compare(beforePath: string, afterPath: string) {
     programmeChanged: before.report.inputs.programme !== after.report.inputs.programme,
     screenings,
     licenceUsage,
+    disputes: disputeChanges(before.report, after.report),
     intake: intakeChanges(before.report, after.report),
   };
 }

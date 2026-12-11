@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { digest } from "../src/exchange/csv.js";
 import { readChunks } from "../src/exchange/delivery.js";
 import { readPolicy } from "../src/rights/catalogue.js";
 import { replay } from "../src/rights/register.js";
@@ -163,4 +164,185 @@ test("slot candidates enforce material, venue, capacity and half-open boundaries
   assert.throws(() => readProgramme({ requests: [request("Repeated", {
     choices: [choice("A", 100), choice("B", 100)],
   })], bookings: [] }, catalogue), /room and start/);
+});
+
+const adjudicate = (id: string, received: number, rows: string[][]) => delivery("Board", id, received, rows);
+const sha = (bytes: Buffer) => readChunks("Probe", [bytes]).deliveries[0].sha;
+const confirm = (key: string, version: number, target: string, partner = "NorthStudio", handover = "Split", note = "Original is authoritative") =>
+  ["RULING", key, String(version), "confirm", `${partner}/${handover}/${target}`, note];
+const revoke = (key: string, version: number, target: string, note = "Ruling withdrawn") =>
+  ["RULING", key, String(version), "revoke", `NorthStudio/Split/${target}`, note];
+
+function disputedPolicy() {
+  return readPolicy({ ...policy, adjudicators: ["Board"] });
+}
+
+function contest(digest: string, end: number) {
+  return delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end })]);
+}
+
+test("two complete originals under one handover number disagree until an adjudicator names one", () => {
+  const court = disputedPolicy();
+  const earlier = contest("", 190);
+  const later = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 175 })]);
+  const files = [source("North", earlier), source("South", later)];
+  const open = replay(court, files, 60);
+  assert.equal(open.disputes.length, 1);
+  assert.deepEqual(open.disputes[0].candidates.map(row => row.sha).sort(), [sha(earlier), sha(later)].sort());
+  assert.equal(open.disputes[0].state, "open");
+  assert.deepEqual(open.grants, []);
+  assert.ok(open.sources.every(row => row.status === "competing"));
+  const ruling = adjudicate("Ruling", 61, [confirm("R1", 1, sha(later))]);
+  const ruled = replay(court, [...files, source("Board", ruling)], 61);
+  assert.equal(ruled.disputes[0].state, "confirmed");
+  assert.equal(ruled.disputes[0].confirmed, sha(later));
+  assert.equal(ruled.grants[0].end, 175);
+  assert.equal(ruled.grants[0].origin.delivery, "Split");
+  assert.deepEqual(ruled.sources.map(row => [row.file, row.status]),
+    [["Board", "received"], ["North", "overruled"], ["South", "confirmed"]]);
+});
+
+test("a later correction is not visible before its receipt minute", () => {
+  const court = disputedPolicy();
+  const first = contest("", 175);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const ruling = adjudicate("Ruling", 70, [confirm("R1", 1, sha(second))]);
+  const files = [source("North", first), source("South", second), source("Board", ruling)];
+  const before = replay(court, files, 60);
+  assert.equal(before.grants.length, 0);
+  assert.equal(before.disputes[0].rulings.length, 0);
+  const after = replay(court, files, 70);
+  assert.equal(after.grants[0].end, 190);
+});
+
+test("rulings must be issued by an adjudicator and point at bytes actually received", () => {
+  const court = disputedPolicy();
+  const first = contest("", 175);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const stranger = delivery("CityUnit", "Imposter", 62, [confirm("R1", 1, sha(second))]);
+  const invented = adjudicate("Invented", 63, [confirm("R2", 1, "f".repeat(64))]);
+  const wrongName = adjudicate("Mismatch", 64, [confirm("R3", 1, sha(second), "NorthStudio", "Elsewhere")]);
+  const files = [source("North", first), source("South", second),
+    source("City", stranger), source("Board", invented, wrongName)];
+  const registry = replay(court, files, 70);
+  assert.equal(registry.disputes[0].state, "open");
+  assert.deepEqual(registry.grants, []);
+  const outcomes = registry.decisions.map(row => row.outcome);
+  assert.ok(outcomes.includes("unauthorized"));
+  assert.ok(outcomes.includes("unmatched"));
+});
+
+test("a revocation restores the dispute, and a fresh confirmation settles it again", () => {
+  const court = disputedPolicy();
+  const first = contest("", 175);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const settle = adjudicate("Settle", 60, [confirm("R1", 1, sha(first))]);
+  const undo = adjudicate("Undo", 65, [revoke("R1", 2, sha(first))]);
+  const again = adjudicate("Again", 68, [confirm("R1", 3, sha(second))]);
+  const base = [source("North", first), source("South", second), source("Board", settle, undo)];
+  const withdrawn = replay(court, base, 65);
+  assert.equal(withdrawn.disputes[0].state, "conflict");
+  assert.equal(withdrawn.disputes[0].confirmed, null);
+  assert.deepEqual(withdrawn.grants, []);
+  assert.deepEqual(withdrawn.sources.filter(row => row.file !== "Board").map(row => row.status),
+    ["competing", "competing"]);
+  const settled = replay(court, [...base, source("Return", again)], 68);
+  assert.equal(settled.grants[0].end, 190);
+  assert.equal(settled.disputes[0].rulings.at(-1)?.outcome, "confirmed");
+});
+
+test("simultaneous confirmations that disagree keep the receipt in dispute", () => {
+  const court = disputedPolicy();
+  const first = contest("", 175);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const right = adjudicate("Right", 60, [confirm("A", 1, sha(first))]);
+  const left = adjudicate("Left", 60, [confirm("B", 1, sha(second))]);
+  const files = [source("North", first), source("South", second), source("Board", right, left)];
+  const registry = replay(court, files, 65);
+  assert.equal(registry.disputes[0].state, "open");
+  assert.deepEqual(registry.grants, []);
+  assert.equal(registry.disputes[0].confirmed, null);
+  assert.deepEqual(registry.disputes[0].rulings.map(row => row.outcome), ["conflict", "conflict"]);
+  assert.equal(registry.decisions.filter(row => row.outcome === "conflict").length, 2);
+});
+
+test("a matching repeat copy is not a dispute and an unclosed notice does not settle one", () => {
+  const court = disputedPolicy();
+  const original = delivery("NorthStudio", "Split", 50, [grant("Shared")]);
+  const repeat = source("Mirror", original);
+  const settled = replay(court, [source("North", original), repeat], 55);
+  assert.deepEqual(settled.disputes, []);
+  assert.deepEqual(settled.sources.map(row => row.status), ["received", "repeat"]);
+  assert.equal(settled.grants.length, 1);
+
+  const first = contest("", 175);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const notice = adjudicate("Truncated", 60, [confirm("R1", 1, sha(second))]);
+  const cut = notice.lastIndexOf("CLOSE");
+  const broken = notice.subarray(0, cut);
+  const files = [source("North", first), source("South", second), source("Board", broken)];
+  const registry = replay(court, files, 65);
+  assert.equal(registry.disputes[0].state, "open");
+  assert.deepEqual(registry.grants, []);
+});
+
+test("a second original arriving later turns an applied grant back into a dispute", () => {
+  const court = disputedPolicy();
+  const first = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 175 })]);
+  const second = delivery("NorthStudio", "Split", 52, [grant("Shared", 1, { end: 190 })]);
+  const alone = replay(court, [source("North", first)], 51);
+  assert.deepEqual(alone.disputes, []);
+  assert.equal(alone.grants.length, 1);
+  const both = replay(court, [source("North", first), source("South", second)], 52);
+  assert.equal(both.disputes[0].state, "open");
+  assert.deepEqual(both.grants, []);
+  assert.ok(both.decisions.every(row => row.outcome === "applied"));
+});
+
+test("rulings follow their issuing partner and handover, not a shared numbering", () => {
+  const court = disputedPolicy();
+  const northA = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 175 })]);
+  const northB = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const cityA = delivery("CityUnit", "Split", 51, [grant("CityFull", 1, { end: 175 })]);
+  const cityB = delivery("CityUnit", "Split", 51, [grant("CityFull", 1, { end: 190 })]);
+  const files = [source("N1", northA), source("N2", northB), source("C1", cityA), source("C2", cityB)];
+  const ruling = adjudicate("Ruling", 60, [confirm("R1", 1, sha(cityA), "CityUnit", "Split")]);
+  const early = replay(court, [...files, source("Board", ruling)], 59);
+  assert.deepEqual(early.disputes.map(row => row.state), ["open", "open"]);
+  assert.deepEqual(early.grants, []);
+  const registry = replay(court, [...files, source("Board", ruling)], 60);
+  const north = registry.disputes.find(row => row.partner === "NorthStudio")!;
+  const city = registry.disputes.find(row => row.partner === "CityUnit")!;
+  assert.equal(north.state, "open");
+  assert.equal(city.state, "confirmed");
+  assert.equal(city.confirmed, sha(cityA));
+  assert.deepEqual(registry.grants.map(row => row.origin.partner), ["CityUnit"]);
+});
+
+test("a ruling that names a receipt nobody disputed is reported but changes nothing", () => {
+  const court = disputedPolicy();
+  const original = delivery("NorthStudio", "Plain", 50, [grant("Shared")]);
+  const stray = adjudicate("Stray", 55, [confirm("R1", 1, sha(original), "NorthStudio", "Plain")]);
+  const registry = replay(court, [source("North", original), source("Board", stray)], 60);
+  assert.deepEqual(registry.disputes, []);
+  assert.equal(registry.grants.length, 1);
+  assert.ok(registry.decisions.some(row => row.outcome === "unmatched" && row.ref === "Board/ruling/R1"));
+});
+
+test("a ruling sandwiched between deliveries survives splits inside its multi-line reason", () => {
+  const court = disputedPolicy();
+  const first = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 175 })]);
+  const second = delivery("NorthStudio", "Split", 50, [grant("Shared", 1, { end: 190 })]);
+  const filler = delivery("CityUnit", "CityOriginal", 45, [grant("CityFull")]);
+  const note = '理由含,逗号\r\n以及"引号"的第二行';
+  const notice = delivery("Board", "Ruling", 60,
+    [["RULING", "R1", "1", "confirm", `NorthStudio/Split/${sha(second)}`, note]]);
+  const whole = Buffer.concat([first, notice, filler, second]);
+  const expected = replay(court, [source("Intake", whole)], 60);
+  assert.equal(expected.disputes[0].state, "confirmed");
+  assert.equal(expected.disputes[0].confirmed, sha(second));
+  const boundary = whole.indexOf(Buffer.from("逗号")) + 1;
+  const parts = [whole.subarray(0, boundary), whole.subarray(boundary)];
+  assert.deepEqual(replay(court, [source("Intake", ...parts)], 60), expected);
+  assert.deepEqual(replay(court, [source("Intake", ...Array.from(whole, byte => Buffer.from([byte])))], 60), expected);
 });

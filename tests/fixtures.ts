@@ -61,6 +61,12 @@ export const city = delivery("CityUnit", "CityOriginal", 45, [grant("CityFull")]
 export const pause = delivery("NorthStudio", "Notice", 83, [hold("Pause")]);
 export const withdrawal = delivery("NorthStudio", "Withdraw", 96, [cancel("Pause", 2, "hold")]);
 
+export const boardPolicy = { ...policy, adjudicators: ["Board"] };
+
+export function rulingDelivery(id: string, received: number, action: "confirm" | "revoke", target: string, note = "Original is authoritative") {
+  return delivery("Board", id, received, [["RULING", "R1", "1", action, target, note]]);
+}
+
 export async function fixture(overrides: { book?: unknown; bytes?: Buffer; withNotice?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "screening-desk-"));
   const local = (name: string) => join(directory, name);

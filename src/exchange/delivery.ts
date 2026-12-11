@@ -9,7 +9,7 @@ export interface Origin { file:string; delivery:string; partner:string; start:nu
 export interface Entry { cells:string[]; origin:Origin }
 interface Fault { at:number; reason:string }
 export interface Delivery {
-  header:Header|null; start:number; end:number; sha:string;
+  label:string; header:Header|null; open:Origin|null; start:number; end:number; sha:string;
   valid:boolean; entries:Entry[]; faults:Fault[];
 }
 export interface Source {
@@ -32,6 +32,7 @@ class Pending {
   private readonly faults:Fault[]=[];
   private readonly entries:Entry[]=[];
   private head:Header|null=null;
+  private opened:Origin|null=null;
 
   constructor(private readonly file:string,row:Valid) {
     this.start=row.start;
@@ -43,6 +44,14 @@ class Pending {
       if (!(e instanceof Error)) throw e;
       this.failure(row.start,e.message);
     }
+    if (this.head) {
+      this.opened={file:this.file,delivery:this.head.id,partner:this.head.partner,
+        start:row.start,end:row.end,sha:row.sha};
+    }
+  }
+
+  opening():Origin|null {
+    return this.opened;
   }
 
   private take(row:Row) {
@@ -83,7 +92,7 @@ class Pending {
         this.failure(row.start,e.message);
       }
     }
-    return {header:this.head,start:this.start,end:this.end,sha:this.full.digest("hex"),
+    return {label:this.file,header:this.head,open:this.opened,start:this.start,end:this.end,sha:this.full.digest("hex"),
       valid:!!this.head&&!this.faults.length,faults:this.faults,entries:this.faults.length?[]:this.entries};
   }
 }

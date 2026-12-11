@@ -22,12 +22,35 @@ function originIdentity(value: unknown): Origin {
   };
 }
 
+function addOrigins(found: Map<string, Origin>, values: readonly Origin[]) {
+  for (const value of values) {
+    const origin = originIdentity(value);
+    const key = [origin.file, origin.start, origin.end, origin.sha].join("/");
+    found.set(key, origin);
+  }
+}
+
+function rulingOrigins(report: Report, partner: string, delivery: string) {
+  const found = new Map<string, Origin>();
+  for (const dispute of report.disputes) {
+    if (dispute.partner !== partner || dispute.delivery !== delivery) continue;
+    for (const candidate of dispute.candidates) addOrigins(found, candidate.origins);
+    for (const ruling of dispute.rulings) {
+      addOrigins(found, [ruling.origin]);
+      const ruled = dispute.candidates.find(row => row.sha === ruling.digest);
+      if (ruled?.origin) addOrigins(found, [ruled.origin]);
+    }
+  }
+  return found;
+}
+
 function decisionOrigins(decision: Decision) {
   const found = new Map<string, Origin>();
   for (const attempt of decision.attempts) {
     const cited = [
       ...(attempt.holds ?? []).map(row => row.origin),
       ...(attempt.holders ?? []).flatMap(row => row.candidates.map(item => item.origin)),
+      ...(attempt.disputes ?? []).flatMap(row => row.ruling ? [row.ruling.origin] : []),
     ];
     for (const value of cited) {
       const origin = originIdentity(value);
@@ -72,14 +95,18 @@ async function readEvidence(path: string, origins: Origin[], expected: Report["i
   }
 }
 
-export async function evidence(reportPath: string, manifestPath: string, request: string) {
+export async function evidence(reportPath: string, manifestPath: string, request: string,
+  disputed?: { partner: string; delivery: string }) {
   const { sealed, decision } = await getDecision(reportPath, request);
   const catalog = manifest(await readJSON(manifestPath, 96 * 1024));
   const root = await realpath(dirname(manifestPath));
   const inputs = new Map(catalog.map(row => [row.label, row.file]));
   const inventory = new Map(sealed.report.inputs.files.map(row => [row.label, row]));
   const byFile = new Map<string, Origin[]>();
-  for (const origin of decisionOrigins(decision)) {
+  const cited = disputed
+    ? [...rulingOrigins(sealed.report, disputed.partner, disputed.delivery).values()]
+    : [...decisionOrigins(decision)];
+  for (const origin of cited) {
     const group = byFile.get(origin.file) ?? [];
     group.push(origin);
     byFile.set(origin.file, group);
@@ -96,5 +123,8 @@ export async function evidence(reportPath: string, manifestPath: string, request
     }
     records.push(...await readEvidence(path, group, expected));
   }
-  return { checksum: sealed.checksum, decision, records };
+  const disputes = disputed
+    ? sealed.report.disputes.filter(row => row.partner === disputed.partner && row.delivery === disputed.delivery)
+    : [];
+  return { checksum: sealed.checksum, decision, disputes, records };
 }

@@ -7,7 +7,9 @@ import { compute, fingerprint, issue, readSeal, verify } from "../src/reports/ar
 import { compare } from "../src/reports/changes.js";
 import { evidence } from "../src/reports/evidence.js";
 import { inspectIntake } from "../src/reports/intake.js";
-import { choice, fixture, policy, request } from "./fixtures.js";
+import { boardPolicy, choice, delivery, fixture, grant, policy, request, rulingDelivery } from "./fixtures.js";
+import { readChunks } from "../src/exchange/delivery.js";
+
 
 const run = promisify(execFile);
 const cli = (args: string[]) => run(process.execPath, ["dist/src/cli.js", ...args]);
@@ -201,4 +203,79 @@ test("intake inspection distinguishes a declaration without a received delivery"
   assert.equal(intake.findings[0].received, 72);
   assert.equal(intake.findings[0].file, "Intake");
   assert.equal(intake.checksum, current.checksum);
+});
+
+test("a disputed receipt is cited with both originals and the ruling that settles it", async t => {
+  const work = await fixture();
+  t.after(work.close);
+  await work.json("policy.json", boardPolicy);
+  await work.json("programme.json", { requests: [
+    request("First", { received: 50, choices: [choice("Morning", 120)] }),
+    request("Second", { received: 50, priority: 2, choices: [choice("Late", 150)] }),
+  ], bookings: [] });
+  const north = delivery("NorthStudio", "Split", 50, [grant("RiverOne", 1, { count: 1, begin: 100, end: 190 })]);
+  const south = delivery("NorthStudio", "Split", 50, [grant("RiverOne", 1, { count: 1, begin: 100, end: 175 })]);
+  const other = delivery("CityUnit", "CityOriginal", 45, [grant("CityFull")]);
+  const bytes = Buffer.concat([north, south, other]);
+  await writeFile(work.local("receipts.csv"), bytes);
+  await work.json("manifest.json", { sources: [{ label: "Intake", file: "receipts.csv" }] });
+  const target = work.local("disputed.json");
+  const report = await issue(work.inputs, 60, target);
+  assert.equal(report.report.disputes.length, 1);
+  assert.equal(report.report.disputes[0].state, "open");
+  const contestedIntake = await inspectIntake(target, "NorthStudio", "Split");
+  assert.equal(contestedIntake.disputes[0].state, "open");
+  assert.deepEqual(contestedIntake.disputes[0].candidates.map(row => row.origins.length), [2, 2]);
+  assert.deepEqual(contestedIntake.receipts.map(row => row.status), ["competing", "competing"]);
+  const first = report.report.screenings.find(row => row.id === "First")!;
+  assert.deepEqual(first.attempts.map(row => row.code), ["rights_disputed"]);
+  const citation = await evidence(target, work.inputs.manifest, "First", { partner: "NorthStudio", delivery: "Split" });
+  assert.deepEqual(citation.disputes.map(row => row.state), ["open"]);
+  assert.deepEqual(citation.records.map(row => row.text.split(",", 1)[0]).sort(),
+    ["GRANT", "GRANT", "OPEN", "OPEN"]);
+  const chosen = report.report.disputes[0].candidates.find(row => row.end !== north.length)!;
+  const notice = rulingDelivery("Confirm", 61, "confirm", `NorthStudio/Split/${chosen.sha}`);
+  const decided = Buffer.concat([bytes, notice]);
+  await writeFile(work.local("receipts.csv"), decided);
+  const settled = await issue(work.inputs, 61, work.local("settled.json"));
+  assert.equal(settled.report.disputes[0].state, "confirmed");
+  assert.equal(settled.report.disputes[0].confirmed, chosen.sha);
+  const resolved = settled.report.screenings.find(row => row.id === "First")!;
+  assert.equal(resolved.outcome, "allocated");
+  assert.equal(resolved.attempts[0].code, "available");
+  const settledCitation = await evidence(work.local("settled.json"), work.inputs.manifest, "First",
+    { partner: "NorthStudio", delivery: "Split" });
+  assert.ok(settledCitation.records.some(row => row.text.startsWith("RULING,R1,1,confirm,")));
+  assert.ok(settledCitation.records.some(row => row.text.startsWith("OPEN,1,NorthStudio,Split,")));
+  const changes = await compare(target, work.local("settled.json"));
+  assert.deepEqual(changes.disputes, [{ receipt: "NorthStudio/Split",
+    before: { state: "open", confirmed: null }, after: { state: "confirmed", confirmed: chosen.sha } }]);
+  assert.ok(changes.intake.some(row => row.receipt === "NorthStudio/Split"));
+});
+
+test("a ruling received between deliveries is cited by its own byte range and stays verifiable", async t => {
+  const work = await fixture();
+  t.after(work.close);
+  await work.json("policy.json", boardPolicy);
+  await work.json("programme.json", { requests: [
+    request("First", { received: 50, choices: [choice("Morning", 120)] }),
+  ], bookings: [] });
+  const north = delivery("NorthStudio", "Split", 50, [grant("RiverOne", 1, { count: 1, begin: 100, end: 190 })]);
+  const south = delivery("NorthStudio", "Split", 50, [grant("RiverOne", 1, { count: 1, begin: 100, end: 175 })]);
+  const cityCopy = delivery("CityUnit", "CityOriginal", 45, [grant("CityFull")]);
+  const chooser = readChunks("Probe", [south]).deliveries[0];
+  const notice = rulingDelivery("Ruling", 52, "confirm", `NorthStudio/Split/${chooser.sha}`);
+  const raw = Buffer.concat([north, notice, cityCopy, south]);
+  await writeFile(work.local("receipts.csv"), raw);
+  await work.json("manifest.json", { sources: [{ label: "Intake", file: "receipts.csv" }] });
+  const target = work.local("mixed.json");
+  const report = await issue({ ...work.inputs, width: 3 }, 60, target);
+  assert.equal(report.report.disputes[0].state, "confirmed");
+  assert.equal(report.report.screenings[0].outcome, "allocated");
+  assert.equal((await verify(target, work.inputs)).verified, true);
+  const cited = await evidence(target, work.inputs.manifest, "First", { partner: "NorthStudio", delivery: "Split" });
+  const ruling = cited.records.find(row => row.text.startsWith("RULING,"))!;
+  assert.equal(ruling.start, north.length + notice.indexOf(Buffer.from("RULING")));
+  assert.equal(ruling.text, raw.subarray(ruling.start, ruling.end).toString());
+  assert.ok(ruling.text.includes("R1"));
 });

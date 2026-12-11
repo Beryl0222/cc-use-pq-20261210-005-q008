@@ -20,6 +20,7 @@ export interface Film {
 export interface Policy {
   festival:string;
   partners:string[];
+  adjudicators:string[];
   rooms:Room[];
   films:Film[];
 }
@@ -58,15 +59,18 @@ function room(value:unknown):Room {
 
 export function readPolicy(value:unknown):Policy {
   const source=obj(value,"policy");
-  fields(source,["festival","partners","rooms","films"],"policy");
+  fields(source,["festival","partners","adjudicators","rooms","films"],"policy");
   const partners=keys(source.partners,"partner",1,120);
+  const adjudicators=source.adjudicators===undefined?[]:keys(source.adjudicators,"adjudicator",1,16);
+  const clash=adjudicators.find(name=>partners.includes(name));
+  if (clash) throw new Error("adjudicator is also a right holder");
   const known=new Set(partners);
   const rooms=list(source.rooms,"rooms",1,50,room);
   const films=list(source.films,"films",1,250,item=>film(item,known));
   distinct(rooms.map(row=>row.id),"room");
   distinct(films.map(row=>row.id),"film");
-  return {festival:id(source.festival,"festival"),partners,rooms:rooms.sort((a,b)=>order(a.id,b.id)),
-    films:films.sort((a,b)=>order(a.id,b.id))};
+  return {festival:id(source.festival,"festival"),partners,adjudicators,
+    rooms:rooms.sort((a,b)=>order(a.id,b.id)),films:films.sort((a,b)=>order(a.id,b.id))};
 }
 
 export function interval(begin:unknown,end:unknown):Interval {
